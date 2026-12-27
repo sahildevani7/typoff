@@ -46,7 +46,8 @@ export function createRace({ race, me, now, send }) {
     class: 'keys', type: 'text', autocomplete: 'off', autocorrect: 'off', autocapitalize: 'off',
     spellcheck: 'false', 'aria-label': 'Type the words here', 'data-gramm': 'false',
   });
-  const clock = h('p', { class: 'clock' });
+  const clock = h('span');
+  const speed = h('span', { class: 'speed' }); // racing alone, there is no track to show it on
   const nudge = h('p', { class: 'nudge' },
     touchOnly ? 'Tap here to keep typing' : 'Click here or press any key to keep typing');
   const hint = h('p', { class: 'hint', role: 'status' });
@@ -62,7 +63,7 @@ export function createRace({ race, me, now, send }) {
   }));
   const textBox = h('div', { class: 'text' }, page, racing && input, racing && nudge);
   const el = h('section', { class: 'race' },
-    race.racers.length > 1 && trackList, clock, textBox, spoken, hint);
+    race.racers.length > 1 && trackList, h('p', { class: 'clock' }, clock, speed), textBox, spoken, hint);
 
   // ---------- drawing ----------
 
@@ -85,9 +86,8 @@ export function createRace({ race, me, now, send }) {
   function place(mark, wordIndex, charIndex) {
     const box = wordEls[Math.min(wordIndex, words.length - 1)];
     const j = wordIndex >= words.length ? box.children.length : charIndex;
-    const letter = box.children[Math.min(j, box.children.length - 1)];
-    const x = letter.offsetLeft + (j >= box.children.length ? letter.offsetWidth : 0);
-    moveCaret(mark, x, letter.offsetTop);
+    const after = j >= box.children.length;
+    moveCaret(mark, after ? box.lastChild : box.children[j], after);
   }
 
   function leader() {
@@ -122,6 +122,7 @@ export function createRace({ race, me, now, send }) {
       marker.style.transform = `translateX(${Math.min(100, (position(r) / full) * 100)}cqw)`;
       wpm.textContent = r.wpm ? String(r.wpm) : '';
       wpm.classList.toggle('done', r.done);
+      if (standing.size === 1) speed.textContent = r.wpm ? `${r.wpm} wpm` : '';
     }
   }
 

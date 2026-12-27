@@ -24,15 +24,67 @@ export function svg(tag, props, ...children) {
 /** A player's mark: the same caret they race with. */
 export const caret = (color, extra = '') => h('i', { class: `caret ${extra}`, color, 'aria-hidden': 'true' });
 
-/** Glides a caret along its line, but jumps between lines instead of cutting across the text. */
-export function moveCaret(mark, x, y) {
-  const jump = mark.dataset.y !== String(y);
-  if (jump) mark.style.transition = 'none';
+// How tightly a caret follows its letter. Higher is snappier, lower is smoother.
+const PULL_MINE = 28; // about half a letter behind at 100 wpm
+const PULL_THEIRS = 12; // looser, to even out updates that only arrive ten times a second
+
+const lessMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const glides = new WeakMap(); // caret -> where it is, how fast it is going, where it should be
+const moving = new Set();
+let lastFrame = 0;
+
+/**
+ * Glides a caret to the start of a letter, or to its end if `after`. A caret still on its way
+ * keeps its speed when the target changes, so steady typing looks like one movement.
+ * It jumps between lines instead of cutting across the text.
+ */
+export function moveCaret(mark, letter, after = false) {
+  if (!mark.offsetParent) return; // not on the page, so there is nothing to measure
+  // Measured from the edges, since offsetLeft rounds to whole pixels and spaces letters unevenly.
+  const box = letter.getBoundingClientRect();
+  const to = (after ? box.right : box.left) - mark.offsetParent.getBoundingClientRect().left;
+  const y = letter.offsetTop;
+
+  const glide = glides.get(mark);
+  if (!glide || glide.y !== y || lessMotion.matches) {
+    glides.set(mark, { x: to, y, to, speed: 0, pull: mark.classList.contains('mine') ? PULL_MINE : PULL_THEIRS });
+    moving.delete(mark);
+    drawCaret(mark);
+    return;
+  }
+  if (glide.to === to) return;
+  glide.to = to;
+  if (!moving.size) {
+    lastFrame = 0;
+    requestAnimationFrame(stepCarets);
+  }
+  moving.add(mark);
+}
+
+function drawCaret(mark) {
+  const { x, y } = glides.get(mark);
   mark.style.transform = `translate(${x}px, ${y}px)`;
-  if (!jump) return;
-  mark.dataset.y = y;
-  mark.getBoundingClientRect(); // apply the jump before transitions come back
-  mark.style.transition = '';
+}
+
+/** Moves every caret one frame along a critically damped spring, which never overshoots. */
+function stepCarets(time) {
+  const dt = lastFrame ? (time - lastFrame) / 1000 : 1 / 60;
+  lastFrame = time;
+  for (const mark of moving) {
+    const glide = glides.get(mark);
+    const gap = glide.x - glide.to;
+    const push = glide.speed + glide.pull * gap;
+    const fade = Math.exp(-glide.pull * dt);
+    glide.x = glide.to + (gap + push * dt) * fade;
+    glide.speed = (glide.speed - glide.pull * push * dt) * fade;
+    if (!mark.isConnected || (Math.abs(glide.x - glide.to) < 0.05 && Math.abs(glide.speed) < 1)) {
+      glide.x = glide.to;
+      glide.speed = 0;
+      moving.delete(mark);
+    }
+    drawCaret(mark);
+  }
+  if (moving.size) requestAnimationFrame(stepCarets);
 }
 
 /** Web storage that shrugs when the browser blocks it. */

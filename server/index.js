@@ -14,6 +14,7 @@ const TYPES = {
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.svg': 'image/svg+xml',
+  '.png': 'image/png',
   '.woff2': 'font/woff2',
   '.txt': 'text/plain; charset=utf-8',
 };
@@ -23,7 +24,33 @@ const MAX_MESSAGES_PER_SECOND = 80;
 
 // ---------- pages and files ----------
 
-async function serve(req, res) {
+const escapeHtml = (text) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** The tags chat apps read to show a card for a link. A link to an open room says whose race it is. */
+function linkPreview(req, room) {
+  const secure = req.headers['x-forwarded-proto']?.split(',')[0].trim() === 'https';
+  const origin = `${secure ? 'https' : 'http'}://${req.headers.host}`;
+  const host = room?.players.get(room.hostId)?.name;
+  const tags = {
+    'og:site_name': 'typoff',
+    'og:type': 'website',
+    'og:title': host ? `Join ${host}’s typing race` : 'typoff',
+    'og:description': host
+      ? 'Same words, same clock. Open the link to race.'
+      : 'Typing races with friends. Same words, same clock, everyone’s caret on the page.',
+    'og:url': room ? `${origin}/r/${room.code}` : `${origin}/`,
+    'og:image': `${origin}/og.png`,
+    'og:image:width': '1200',
+    'og:image:height': '630',
+    'og:image:alt': 'typoff: three carets racing through the same line of text',
+  };
+  return [
+    ...Object.entries(tags).map(([key, value]) => `<meta property="${key}" content="${escapeHtml(value)}">`),
+    '<meta name="twitter:card" content="summary_large_image">',
+  ].join('\n  ');
+}
+
+async function serve(req, res, rooms) {
   const reply = (status, body, headers = {}) => {
     res.writeHead(status, { 'X-Content-Type-Options': 'nosniff', ...headers });
     res.end(req.method === 'HEAD' ? undefined : body);
@@ -37,14 +64,18 @@ async function serve(req, res) {
     return reply(400, 'Bad request');
   }
   if (path === '/healthz') return reply(200, 'ok');
-  if (path === '/' || /^\/r\/[^/]+\/?$/.test(path)) path = '/index.html';
+  const code = path.match(/^\/r\/([^/]+)\/?$/)?.[1].toUpperCase();
+  if (path === '/' || code) path = '/index.html';
 
   const shared = path.startsWith('/shared/');
   const base = join(ROOT, shared ? 'shared' : 'public') + sep;
   const file = normalize(join(base, shared ? path.slice('/shared/'.length) : path));
   if (!file.startsWith(base)) return reply(404, 'Not found');
   try {
-    const body = await readFile(file);
+    let body = await readFile(file);
+    if (path === '/index.html') {
+      body = String(body).replace('<!-- link preview -->', () => linkPreview(req, rooms.get(code)));
+    }
     reply(200, body, {
       'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream',
       'Cache-Control': extname(file) === '.woff2' ? 'public, max-age=31536000, immutable' : 'no-cache',
@@ -65,8 +96,7 @@ function lanAddress() {
 const cleanName = (name) =>
   String(name ?? '').replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, MAX_NAME).trim();
 
-function attach(server) {
-  const rooms = new Map();
+function attach(server, rooms) {
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 32 * 1024 });
 
   const newCode = () => {
@@ -172,8 +202,9 @@ function attach(server) {
 }
 
 export function createApp() {
-  const server = createServer(serve);
-  return { server, wss: attach(server) };
+  const rooms = new Map(); // code -> room
+  const server = createServer((req, res) => serve(req, res, rooms));
+  return { server, wss: attach(server, rooms) };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

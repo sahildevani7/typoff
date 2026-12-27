@@ -24,7 +24,7 @@ const state = {
   race: null, // the running race screen
   notice: '',
   code: '', // what was typed in the code field, kept so a typo can be corrected
-  joining: false,
+  entering: null, // the create or join request that has not been answered yet
 };
 
 const codeInUrl = () => location.pathname.match(/^\/r\/([^/]+)/)?.[1].toUpperCase() ?? null;
@@ -43,11 +43,11 @@ function token() {
 
 const net = connect({
   onOpen() {
+    if (state.entering) return sendEntry();
     const code = state.room?.code ?? codeInUrl();
     if (code && state.name && session.get('room') === code) join(code);
   },
   onStatus(kind) {
-    if (kind === 'lost') state.joining = false;
     status.textContent = {
       lost: 'Connection lost. Reconnecting…',
       replaced: 'This room is open in another tab. Reload to play here.',
@@ -65,7 +65,7 @@ const receive = {
     state.lan = msg.lan;
     state.notice = '';
     state.code = '';
-    state.joining = false;
+    state.entering = null;
     session.set('room', msg.code);
     if (codeInUrl() !== msg.code) history.pushState(null, '', `/r/${msg.code}`);
   },
@@ -106,7 +106,7 @@ function endRace() {
 
 function leaveLocally() {
   endRace();
-  Object.assign(state, { me: null, room: null, joining: false });
+  Object.assign(state, { me: null, room: null, entering: null });
   session.set('room', null);
   document.documentElement.style.removeProperty('--me');
 }
@@ -116,10 +116,16 @@ function leave() {
   leaveLocally();
 }
 
-function join(code) {
-  state.joining = true;
-  net.send({ t: 'join', code, name: state.name, token: token() });
+/** Asks for a room. Without a connection the request waits, and onOpen sends it. */
+function enter(request) {
+  state.entering = request;
+  if (sendEntry() || !status.hidden) return;
+  status.textContent = 'Connecting…';
+  status.hidden = false;
 }
+
+const sendEntry = () => net.send({ ...state.entering, name: state.name, token: token() });
+const join = (code) => enter({ t: 'join', code });
 
 function saveName(value) {
   state.name = value.trim().slice(0, MAX_NAME);
@@ -165,6 +171,7 @@ function goHome(event) {
   if (event.metaKey || event.ctrlKey || event.shiftKey) return;
   event.preventDefault();
   if (state.room) leave();
+  state.entering = null;
   state.notice = '';
   if (location.pathname !== '/') history.pushState(null, '', '/');
   render();
@@ -184,13 +191,7 @@ function demo() {
   // Later elements draw on top, and the first runner is "you".
   const box = h('p', { class: 'demo' }, letters, runners.toReversed().map((r) => r.el));
 
-  const place = (r) => {
-    const last = letters.at(-1);
-    const [x, y] = r.at < letters.length
-      ? [letters[r.at].offsetLeft, letters[r.at].offsetTop]
-      : [last.offsetLeft + last.offsetWidth, last.offsetTop];
-    moveCaret(r.el, x, y);
-  };
+  const place = (r) => moveCaret(r.el, letters[r.at] ?? letters.at(-1), r.at === letters.length);
   const paint = () => {
     letters.forEach((l, i) => l.classList.toggle('hit', i < runners[0].at));
     runners.forEach(place);
@@ -247,12 +248,9 @@ function homeScreen() {
       nameField.focus();
       return;
     }
-    if (!state.joining) action();
+    action();
   };
-  const create = withName(() => {
-    state.joining = true;
-    net.send({ t: 'create', name: state.name, token: token() });
-  });
+  const create = withName(() => enter({ t: 'create' }));
 
   const codeField = h('input', {
     class: 'code-field', maxlength: 4, placeholder: 'code', autocomplete: 'off', autocapitalize: 'characters',
@@ -415,7 +413,8 @@ function roomScreen() {
 
 document.querySelector('.brand').addEventListener('click', goHome);
 addEventListener('popstate', () => {
-  if (state.room && codeInUrl() !== state.room.code) leave();
+  if (!state.room) state.entering = null;
+  else if (codeInUrl() !== state.room.code) leave();
   render();
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', renderNav);

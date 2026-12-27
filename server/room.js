@@ -9,6 +9,8 @@ const FINAL_GRACE_MS = 700; // time for the last keystrokes to arrive once the c
 const AWAY_MS = 10_000; // offline this long: stop waiting for them, pass host on
 const REMOVE_MS = 60_000; // offline this long: drop them from the room
 const SLOWEST_WPM = 8; // sets the hard limit on word-count races
+const FASTEST_WPM = 400; // beyond the quickest typists, so anything above this was not typed
+const HEAD_START_MS = 500; // forgives clocks that disagree a little, and phones that enter whole words
 
 const isCount = (n, max) => Number.isInteger(n) && n >= 0 && n <= max;
 
@@ -168,27 +170,38 @@ export class Room {
     const elapsed = Date.now() - race.startAt;
     if (elapsed < -200) return;
 
+    if (msg.final === true) racer.final = true;
+    this.progress(race, racer, msg, elapsed);
+    this.finishIfSettled();
+  }
+
+  /** Takes in what a racer has typed so far, or none of it if nobody could have typed it by now. */
+  progress(race, racer, msg, elapsed) {
     const { words } = race;
+    const typed = [...racer.typed];
     if (Array.isArray(msg.w)) {
       for (const entry of msg.w.slice(0, words.length)) {
         const [i, text] = Array.isArray(entry) ? entry : [];
         if (!isCount(i, words.length - 1) || typeof text !== 'string') continue;
-        racer.typed[i] = text.slice(0, words[i].length + MAX_EXTRA);
+        typed[i] = text.slice(0, words[i].length + MAX_EXTRA);
       }
     }
-    if (isCount(msg.at, words.length)) racer.at = msg.at;
-    if (isCount(msg.ok, 1e5)) racer.ok = msg.ok;
-    if (isCount(msg.bad, 1e5)) racer.bad = msg.bad;
-    if (msg.final === true) racer.final = true;
+    const at = isCount(msg.at, words.length) ? msg.at : racer.at;
+    const ok = isCount(msg.ok, 1e5) ? msg.ok : racer.ok;
+    const bad = isCount(msg.bad, 1e5) ? msg.bad : racer.bad;
+
+    const keys = Math.max(ok + bad, score(words, typed, at, 60_000).raw * 5);
+    const quickest = (keys / 5 / FASTEST_WPM) * 60_000;
+    if (quickest > elapsed + HEAD_START_MS) return;
+    Object.assign(racer, { typed, at, ok, bad });
     race.changed = true;
 
     if (racer.at === words.length) {
       const claimed = Number.isFinite(msg.ms) ? msg.ms : elapsed;
-      racer.ms = Math.round(Math.max(1, Math.min(elapsed, Math.max(claimed, elapsed - 1000))));
+      racer.ms = Math.ceil(Math.max(1, quickest, Math.min(elapsed, Math.max(claimed, elapsed - 1000))));
       racer.done = true;
       if (race.config.mode === 'words') this.closeSoon(racer.ms);
     }
-    this.finishIfSettled();
   }
 
   /** Once someone finishes, everyone else gets as long again (at least 10 more seconds). */

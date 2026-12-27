@@ -6,8 +6,11 @@ export function connect({ onOpen, onMessage, onStatus }) {
   let offset = 0;
   let bestTrip = Infinity;
 
+  /** Returns false if there was no open connection to send it on. */
   const send = (msg) => {
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+    if (ws?.readyState !== WebSocket.OPEN) return false;
+    ws.send(JSON.stringify(msg));
+    return true;
   };
   const ping = () => send({ t: 'ping', c: Date.now() });
 
